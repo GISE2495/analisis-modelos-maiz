@@ -1,0 +1,348 @@
+---
+title: "Evaluación de 120 modelos YOLO para medir tusas de maíz"
+subtitle: "Comparación de predicciones de largo y ancho frente a mediciones reales"
+author: "Análisis de datos"
+date: today
+lang: es
+
+format:
+  html:
+    toc: true
+    number-sections: true
+    embed-resources: true
+---
+
+# Introducción
+
+El objetivo es comparar 120 configuraciones de modelos YOLO para estimar el largo y el ancho de tusas de maíz. Las predicciones se contrastan con las mediciones reales de 30 imágenes. Se evalúa la cantidad de tusas detectadas, el coeficiente de determinación (\(R^2\)), la raíz del error cuadrático medio (RMSE) y el sesgo.
+
+# Preparación y procesamiento de datos
+
+Se utilizan las mediciones reales del archivo `medidas_reales.csv` y los 30 archivos Excel de la carpeta `datos/predicciones/`. Para evitar mezclar objetos, se conservan únicamente las filas con `Objeto == "husk"`.
+
+Las medidas reales están expresadas en milímetros, mientras que las predicciones están en centímetros. Por ello, las predicciones se multiplican por 10 para expresarlas en milímetros. En los archivos, `Alto (cm)` corresponde al largo de la tusa y `Ancho (cm)` al ancho.
+
+```{r}
+library(tidyverse)
+library(readxl)
+library(knitr)
+
+reales <- read_csv("datos/medidas_reales.csv", show_col_types = FALSE) |>
+  mutate(img = as.character(img))
+
+archivos <- list.files(
+  "datos/predicciones",
+  pattern = "\\.xlsx$",
+  full.names = TRUE
+)
+
+predicciones <- map_dfr(archivos, function(archivo) {
+  read_excel(archivo) |>
+    mutate(
+      img = str_remove(as.character(Imagen), "\\.jpg$"),
+      archivo = basename(archivo)
+    )
+}) |>
+  filter(str_to_lower(Objeto) == "husk") |>
+  mutate(
+    pred_largo = `Alto (cm)` * 10,
+    pred_ancho = `Ancho (cm)` * 10
+  ) |>
+  left_join(reales, by = "img") |>
+  mutate(
+    Modelo = as.character(Modelo),
+    across(c(largo, ancho, pred_largo, pred_ancho), as.numeric)
+  )
+
+parametros <- predicciones |>
+  distinct(Modelo) |>
+  extract(
+    Modelo,
+    into = c("version", "tamano", "repeticion", "epocas"),
+    regex = "train_maiz_(v[0-9]+)-([a-z]+)-([0-9]+)-_([0-9]+)",
+    remove = FALSE
+  ) |>
+  mutate(
+    epocas = as.integer(epocas),
+    repeticion = as.integer(repeticion)
+  )
+```
+
+## Comprobación de los datos
+
+```{r}
+tibble(
+  Indicador = c(
+    "Imágenes con medición real",
+    "Archivos Excel de predicciones",
+    "Configuraciones de modelo",
+    "Predicciones de tusa (husk)",
+    "Predicciones sin medición real asociada"
+  ),
+  Valor = c(
+    nrow(reales),
+    length(archivos),
+    n_distinct(predicciones$Modelo),
+    nrow(predicciones),
+    sum(is.na(predicciones$largo) | is.na(predicciones$ancho))
+  )
+) |>
+  kable(col.names = c("Indicador", "Valor"))
+```
+
+# Métricas de evaluación
+
+El número de detecciones (\(n\)) indica cuántas imágenes tienen una predicción válida para cada modelo. El \(R^2\) se calcula como \(1 - SSE/SST\), el RMSE como la raíz del promedio de los errores al cuadrado y el sesgo como el promedio de (predicción − valor real). Un RMSE menor y un sesgo más próximo a cero indican menor error sistemático y aleatorio.
+
+```{r}
+calcular_metricas <- function(datos, pred, real, variable) {
+  datos |>
+    filter(!is.na(.data[[pred]]), !is.na(.data[[real]])) |>
+    group_by(Modelo) |>
+    summarise(
+      n = n(),
+      R2 = 1 - sum((.data[[real]] - .data[[pred]])^2) /
+        sum((.data[[real]] - mean(.data[[real]]))^2),
+      RMSE = sqrt(mean((.data[[pred]] - .data[[real]])^2)),
+      sesgo = mean(.data[[pred]] - .data[[real]]),
+      .groups = "drop"
+    ) |>
+    mutate(variable = variable)
+}
+
+metricas <- bind_rows(
+  calcular_metricas(predicciones, "pred_largo", "largo", "Largo"),
+  calcular_metricas(predicciones, "pred_ancho", "ancho", "Ancho")
+) |>
+  left_join(parametros, by = "Modelo")
+
+metricas |>
+  arrange(variable, RMSE) |>
+  group_by(variable) |>
+  slice_head(n = 10) |>
+  ungroup() |>
+  select(variable, version, tamano, repeticion, epocas, n, R2, RMSE, sesgo) |>
+  kable(digits = 3, caption = "Diez mejores modelos por RMSE para cada variable")
+```
+
+# Comparación general y selección del modelo
+
+El largo y el ancho tienen escalas y variabilidades distintas. Para compararlos en una sola clasificación se utiliza el promedio de los RMSE estandarizados: RMSE del largo dividido entre la desviación estándar del largo real, y RMSE del ancho dividido entre la desviación estándar del ancho real. Primero se prioriza la cobertura completa (30 imágenes); entre modelos con igual cobertura, se elige el menor error estandarizado promedio.
+
+```{r}
+resumen_modelos <- metricas |>
+  select(Modelo, variable, n, R2, RMSE, sesgo) |>
+  pivot_wider(
+    names_from = variable,
+    values_from = c(n, R2, RMSE, sesgo),
+    names_sep = "_"
+  ) |>
+  mutate(
+    n_min = pmin(n_Largo, n_Ancho),
+    RMSE_estandarizado = (
+      RMSE_Largo / sd(reales$largo, na.rm = TRUE) +
+      RMSE_Ancho / sd(reales$ancho, na.rm = TRUE)
+    ) / 2
+  ) |>
+  left_join(parametros, by = "Modelo") |>
+  arrange(desc(n_min), RMSE_estandarizado) |>
+  mutate(ranking = row_number())
+
+clasificacion <- resumen_modelos |>
+  select(ranking, version, tamano, repeticion, epocas,
+         n_Largo, n_Ancho, R2_Largo, R2_Ancho,
+         RMSE_Largo, RMSE_Ancho, sesgo_Largo, sesgo_Ancho,
+         RMSE_estandarizado)
+
+clasificacion |>
+  slice_head(n = 15) |>
+  kable(digits = 3, caption = "Quince configuraciones mejor clasificadas")
+
+ganador <- resumen_modelos |> slice(1)
+modelo_ganador <- ganador$Modelo[[1]]
+```
+
+El modelo seleccionado con este criterio es **`r modelo_ganador`**. Su cobertura fue de **`r ganador$n_Largo`** imágenes para largo y **`r ganador$n_Ancho`** para ancho. Los RMSE fueron **`r round(ganador$RMSE_Largo, 2)` mm** para largo y **`r round(ganador$RMSE_Ancho, 2)` mm** para ancho.
+
+La clasificación es un criterio de comparación dentro de estos datos; no sustituye una validación externa con imágenes independientes.
+
+# Comparación con el modelo de referencia
+
+Se utiliza como referencia `train_maiz_v11-m-1-_100`. La siguiente tabla permite comparar sus métricas con las del modelo seleccionado.
+
+```{r}
+modelo_referencia <- "train_maiz_v11-m-1-_100"
+
+comparacion <- metricas |>
+  filter(Modelo %in% c(modelo_ganador, modelo_referencia)) |>
+  select(Modelo, variable, n, R2, RMSE, sesgo) |>
+  arrange(variable, Modelo)
+
+comparacion |>
+  kable(digits = 3, caption = "Modelo seleccionado frente al modelo de referencia")
+```
+
+### 6.1 RMSE de los 15 mejores modelos por variable
+
+```{r}
+#| label: fig-rmse-modelos
+#| echo: false
+#| warning: false
+#| message: false
+#| fig-width: 10
+#| fig-height: 9
+
+library(dplyr)
+library(ggplot2)
+library(knitr)
+
+mejores_modelos <- metricas |>
+  group_by(variable) |>
+  slice_min(order_by = RMSE, n = 15, with_ties = FALSE) |>
+  ungroup()
+
+knitr::kable(
+  mejores_modelos |>
+    select(variable, Modelo, RMSE, R2, sesgo, n),
+  digits = 3,
+  caption = "15 mejores modelos por variable según RMSE"
+)
+
+ggplot(
+  mejores_modelos,
+  aes(x = reorder(Modelo, RMSE), y = RMSE, fill = variable)
+) +
+  geom_col(width = 0.7) +
+  coord_flip() +
+  facet_wrap(~ variable, scales = "free_y", ncol = 1) +
+  labs(
+    title = "Comparación de los 15 mejores modelos YOLO",
+    subtitle = "Error de predicción del largo y ancho de las tusas",
+    x = "Configuración del modelo",
+    y = "RMSE (mm)",
+    fill = "Variable"
+  ) +
+  theme_minimal(base_size = 11)
+```
+
+
+```{r}
+#| label: fig-dispersion
+#| echo: false
+#| warning: false
+#| message: false
+
+library(ggplot2)
+library(dplyr)
+
+datos_grafico <- predicciones |>
+  filter(Modelo == "train_maiz_v8-s-1-_100") |>
+  filter(
+    !is.na(largo),
+    !is.na(ancho),
+    !is.na(pred_largo),
+    !is.na(pred_ancho)
+  )
+
+ggplot(datos_grafico, aes(largo, pred_largo)) +
+  geom_point() +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed") +
+  labs(
+    title = "Comparación del largo real y predicho",
+    x = "Largo real (mm)",
+    y = "Largo predicho (mm)"
+  ) +
+  theme_minimal()
+
+ggplot(datos_grafico, aes(ancho, pred_ancho)) +
+  geom_point() +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed") +
+  labs(
+    title = "Comparación del ancho real y predicho",
+    x = "Ancho real (mm)",
+    y = "Ancho predicho (mm)"
+  ) +
+  theme_minimal()
+```
+
+## Ecuación de regresión y R² de los gráficos
+
+```{r}
+
+datos_ganador <- predicciones |>
+  filter(Modelo == "train_maiz_v8-s-1-_100") |>
+  filter(
+    !is.na(largo),
+    !is.na(ancho),
+    !is.na(pred_largo),
+    !is.na(pred_ancho)
+  )
+resumen_regresion <- function(datos, pred, real, etiqueta) {
+  modelo <- lm(reformulate(real, response = pred), data = datos)
+  co <- coef(modelo)
+  tibble(
+    Variable = etiqueta,
+    n = nrow(model.frame(modelo)),
+    Ecuacion = paste0(
+      "Predicción = ", round(co[1], 3), " + ",
+      round(co[2], 3), " × Real"
+    ),
+    R2_regresion = summary(modelo)$r.squared
+  )
+}
+
+resumen_regresion <- function(datos, pred, real, etiqueta) {
+
+  modelo <- lm(
+    formula = reformulate(real, response = pred),
+    data = datos
+  )
+
+  coeficientes <- coef(modelo)
+
+  tibble(
+    Variable = etiqueta,
+    Intercepto = coeficientes[1],
+    Pendiente = coeficientes[2],
+    R2 = summary(modelo)$r.squared,
+    Ecuacion = paste0(
+      "y = ",
+      round(coeficientes[1], 3),
+      " + ",
+      round(coeficientes[2], 3),
+      "x"
+    )
+  )
+}
+
+
+bind_rows(
+  resumen_regresion(datos_ganador, "pred_largo", "largo", "Largo"),
+  resumen_regresion(datos_ganador, "pred_ancho", "ancho", "Ancho")
+) |>
+  kable(digits = 3, caption = "Ecuaciones de regresión del modelo seleccionado")
+```
+
+# Conclusiones.
+
+1. Se evaluaron 120 configuraciones de modelos YOLO utilizando 30 imágenes de tusas de maíz. Para el análisis se consideraron únicamente las detecciones correspondientesal objeto husk y se expresaron las medidas en milímetros para garantizar la comparabilidad entre las predicciones y los valores reales.
+
+2. Según el criterio combinado de cobertura de imágenes y RMSE estandarizado para largo y ancho, la configuración mejor clasificada fue **YOLO v8, tamaño s, 100 épocas, repetición 1** (`train_maiz_v8-s-1-_100`). Este modelo registró 30 detecciones para ambas variables, un RMSE de 7.45 mm para largo y 2.79 mm para ancho.
+
+3. El modelo seleccionado obtuvo un R² de 0.905 para largo y 0.628 para ancho en las métricas de evaluación. Asimismo, presentó un sesgo de -7.02 mm en largo, indicando subestimación, y de 2.30 mm en ancho, indicando sobreestimación.
+
+4. La comparación con el modelo de referencia `train_maiz_v11-m-1-_100` mostró que este último obtuvo mejores resultados para estimar el largo (R² = 0.920 y RMSE = 7.15 mm), mientras que el modelo seleccionado presentó mejores resultados para estimar el ancho (R² = 0.628 y RMSE = 2.79 mm). Además, el modelo seleccionado registró 30 detecciones frente a 26 del modelo de referencia.
+
+5. En el análisis de regresión entre valores reales y predichos, el modelo seleccionado presentó un R² de 0.990 para largo y 0.883 para ancho, lo que evidencia una relación lineal alta entre ambas mediciones.
+
+6. Los resultados muestran que la selección de un modelo debe considerar conjuntamente la precisión, el sesgo y la cobertura de detecciones, ya que un modelo puede presentar un mejor desempeño en una variable y no necesariamente en la otra.
+
+7. Los resultados corresponden exclusivamente a las 30 imágenes evaluadas. Por tanto, es necesario realizar una validación adicional con imágenes independientes para determinar la capacidad de generalización del modelo.
+
+# Consideraciones
+
+- Los modelos presentaron diferencias en el número de detecciones; por ello, se incluyó la cantidad de imágenes evaluadas (`n`) junto con las métricas de desempeño.
+- El R² de la tabla de métricas corresponde al coeficiente de determinación calculado a partir de los residuos de predicción. El R² de la regresión describe el ajuste lineal entre los valores reales y predichos; ambos indicadores tienen interpretaciones diferentes.
+- La variable `Alto (cm)` se interpretó como largo de la tusa, de acuerdo con la estructura de los archivos proporcionados.
+- Las tres repeticiones de la configuración YOLO v8 tamaño s, 100 épocas, presentaron resultados idénticos en las métricas calculadas. Se utilizó la repetición 1 como representante de esta configuración.
+- La selección del modelo ganador se realizó considerando las 30 imágenes disponibles y no constituye una validación externa de su desempeño.

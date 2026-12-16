@@ -1,0 +1,23 @@
+[
+  {
+    "objectID": "index.html",
+    "href": "index.html",
+    "title": "Evaluación de 120 modelos YOLO para medir tusas de maíz",
+    "section": "",
+    "text": "El objetivo es comparar 120 configuraciones de modelos YOLO para estimar el largo y el ancho de tusas de maíz. Las predicciones se contrastan con las mediciones reales de 30 imágenes. Se evalúa la cantidad de tusas detectadas, el coeficiente de determinación ((R^2)), la raíz del error cuadrático medio (RMSE) y el sesgo."
+  },
+  {
+    "objectID": "index.html#comprobación-de-los-datos",
+    "href": "index.html#comprobación-de-los-datos",
+    "title": "Evaluación de 120 modelos YOLO para medir tusas de maíz",
+    "section": "2.1 Comprobación de los datos",
+    "text": "2.1 Comprobación de los datos\n\n\n\n\n\nIndicador\nValor\n\n\n\n\nImágenes con medición real\n30\n\n\nArchivos Excel de predicciones\n30\n\n\nConfiguraciones de modelo\n120\n\n\nPredicciones de tusa (husk)\n3477\n\n\nPredicciones sin medición real asociada\n0"
+  },
+  {
+    "objectID": "index.html#ecuación-de-regresión-y-r²-de-los-gráficos",
+    "href": "index.html#ecuación-de-regresión-y-r²-de-los-gráficos",
+    "title": "Evaluación de 120 modelos YOLO para medir tusas de maíz",
+    "section": "5.1 Ecuación de regresión y R² de los gráficos",
+    "text": "5.1 Ecuación de regresión y R² de los gráficos\n\n\n\nEcuaciones de regresión del modelo seleccionado\n\n\nVariable\nIntercepto\nPendiente\nR2\nEcuacion\n\n\n\n\nLargo\n-1.276\n0.955\n0.990\ny = -1.276 + 0.955x\n\n\nAncho\n5.349\n0.911\n0.883\ny = 5.349 + 0.911x"
+  }
+]

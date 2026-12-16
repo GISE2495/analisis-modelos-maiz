@@ -1,0 +1,24 @@
+project:
+  type: website
+  output-dir: docs
+
+website:
+  title: "Evaluación de modelos YOLO para medir tusas de maíz"
+  navbar:
+    left:
+      - text: "Análisis"
+        href: index.qmd
+
+format:
+  html:
+    theme: cosmo
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: true
+    page-layout: article
+
+execute:
+  warning: false
+  message: false
+  echo: false
